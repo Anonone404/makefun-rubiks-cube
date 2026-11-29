@@ -16,10 +16,10 @@ A from-scratch Kociemba two-phase Rubik's Cube solver that beats the house basel
 
 ## Results (practice set, kit grade-local)
 
-- Practice score **662,198** vs house baseline **564,967** (+97,231), 10/10 cubes answered.
-- Per-cube moves vs par (14-16): 16, 20, 20, 21, 19, 20, 20, 19, 20, 20.
-- Runtime ~8.4 s for the whole set (60 s wall). Repo ~37 KB (cap 1 MiB).
-- Fresh drawn set (new seed): 651,674 vs baseline 576,351 (+75,323), so the score is not overfit to one set.
+- Practice score **686,322** vs house baseline **564,967** (+121,355), 10/10 cubes answered.
+- Per-cube moves vs par (14-16): 16, 20, 19, 20, 18, 19, 20, 19, 19, 20.
+- Runtime ~27.6 s for the whole set (60 s wall). Repo ~41 KB (cap 1 MiB).
+- Fresh drawn set (new seed): 692,720 vs baseline 563,501 (+129,219), so the score is not overfit to one set.
 
 ## Run
 

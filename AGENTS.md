@@ -77,6 +77,92 @@ Entry: `main.ts` (from-scratch Kociemba two-phase solver, ~710 lines) + `LICENSE
   the UD positions is valid — phase 1 now tracks UR..UL + UB..DF (1,320
   each) and merges them at the leaf.
 
+## Submission (parent, 2026-11-29 ~20:15 WIB)
+
+- Repo: https://github.com/Anonone404/makefun-rubiks-cube (public, HEAD
+  `73bf386761e073bf63b110d6abba69e289de56e8`, all 7 files byte-exact, About set).
+- Submission `01a22772-9e33-71b3-8359-b4eecdd71fd4`, claim code
+  AF-S9208-S5J8T-QS2TW-598QP, payout wallet AYRJrdsoEfTh15XpfzF1axYJcH87t5JdF7EnDgBYdi1A.
+  Server accepted (HTTP 202) and the entry passed its checks (stage checked).
+- Bundle `~/workspace/tmp/rubiks-bundle.tar.gz` (sha256 c28c5973...); kit
+  check 15 passed / 0 failed; thinking_reproduces 70.3% (568/807 lines).
+- Parent re-verified grade-local: score 662,198, result_sha256
+  02d89ead88ba0853fa6da7e8935fb3b9ac257e82faf43b61394098c18eb78f70 (identical
+  to the kickoff worker's run), L1 regrade byte-identical.
+- **CLI gotcha: the Rubik's kit CLI cannot do ANY network call in this
+  environment** — submit and status both fail with "The client is
+  destroyed" / "The client is closed", while plain node fetch and the older
+  diff-speed kit CLI (level 60) work fine. The submit went through the
+  diff-speed CLI with `--kit` pointed at the Rubik's kit dir; the server
+  accepted it (noting the site is at level 63). If a future kit's CLI
+  fails the same way, try an older kit's CLI with `--kit` at the new kit.
+- Quotas: 10 entries/day, 20 total. Improvements (e.g. i004's 21 moves)
+  can be resubmitted before Wed 2026-12-02 19:00 WIB while quota allows.
+
+## Improvement round (fix builder, 2026-11-29 ~21:00-22:00 WIB)
+
+What changed in `main.ts` (845 lines now), all measured, none estimated:
+
+- **Third phase-1 pattern database: (corner twist, edge flip).** The joint
+  orientation table is the strong one — fixing twist and flip together
+  often takes more moves than either alone — and it cuts the phase-1 trees
+  ~3x (i002's depth-12 tree: 23.7M nodes -> 7.1M; i004's: 13.4M -> 5.1M).
+  It costs ~1.6 s of startup BFS (4.48M states) and ~4.5 MB of memory.
+  `heur1` is now the max of (slice, twist), (slice, flip) and
+  (twist, flip).
+- **Faster search loop:** the phase-1 heuristic of each child is computed
+  in the parent and passed down (no recomputation in the child), child
+  coordinates are computed lazily (pruned children cost 5 lookups instead
+  of 9 plus a call), and face/parity per move are precomputed tables.
+  Same solutions, ~1.4x faster (8.4 s -> 5.9 s at the old budgets).
+- **Depth-13 improving pass:** the depth-12 trees now complete cheaply, so
+  a depth-13 pass was added — capped at 5M nodes per cube (partial
+  exploration, deterministic order), for every cube still at 16+ moves.
+  A full depth-13 tree is 5-10M nodes; the cap finds most of its
+  one-move improvements (5 of 6 on the practice set).
+- **Improving pass visits children closest-to-subgroup first** (stable
+  insertion sort by the child's heuristic; a fixed function of the state,
+  so outputs stay deterministic) and prunes a child as soon as one table
+  already exceeds the remaining depth.
+- **Budgets retuned to what the trees actually need:** first 1.5M,
+  depth-11 2M, depth-12 3M (trees complete at 0.4-1.3M), depth-13 5M,
+  global cap 60M nodes (bounds the worst-case runtime to ~28 s local).
+  The global cap is the safety valve for the 60 s wall: pass 1 always
+  runs, so a hard set degrades to longer answers, never to a timeout.
+- What did NOT help: a stronger prune `depth + h1 >= bestLen` in the
+  improving pass (vacuous: depth + h1 <= maxDepth << bestLen); a phase-2
+  transposition table (phase 2 is only ~2% of nodes, and 91% of its
+  subgroup states are distinct); running depth-13 uncapped (38.1 s, only
+  +4,862 over the capped version — i002's 19-move solution sits at 98% of
+  its tree — not worth the wall risk).
+
+Results (kit CLI `grade-local --driver process --worktree`, verified twice):
+
+- **Practice score 686,322** (was 662,198; **+24,124**), passed 1,
+  answered 10/10, result_sha256
+  `62e07ffef42930de52dd94dd9aa1881cd0baed02c27bc4e523c39e95ed054543`.
+  House baseline on the same set: 564,967 — the entry beats it by
+  **+121,355**.
+- **Per-cube moves vs par** (par / moves / points): i001 14/16/812,
+  i002 15/20/650, i003 14/19/634, i004 14/20/592, i005 16/18/832,
+  i006 14/19/634, i007 14/20/592, i008 15/19/699, i009 16/19/767,
+  i010 15/20/650.
+- **Runtime ~27.6 s** on this VM for the whole set (60 s wall). Repo size
+  63,093 bytes over 7 files as the grader counts it (LICENSE is
+  starter-identical, counts 0; cap 1,048,576).
+- **Determinism:** two full runs on the practice set byte-identical
+  (`diff -r` clean); grade-local reports "L1 regrade reproduced byte for
+  byte".
+- **Fresh set** (generator seed `f10a8a32…675a1`, not the practice set):
+  **692,720** vs baseline **563,501** (**+129,219**), 29 s — the edge is
+  not overfit to the practice set.
+- **Honest gaps:** i002 stays at 20 (its 19-move solution sits at 98% of
+  its depth-13 tree, past the 5M cap); i007 and i010 stay at 20 and i001
+  at 16 (no shorter two-phase solution found at phase-1 depth <= 13
+  within the caps); i008 stays at 19. A full depth-13 tree or a depth-14
+  pass could gain 1 move on 1-2 cubes but would push the runtime toward
+  the 60 s wall — not attempted.
+
 ## Commands
 
 - Local run on the practice set (starter pattern):

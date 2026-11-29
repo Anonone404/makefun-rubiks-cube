@@ -14,11 +14,21 @@
 //     search (nothing shipped, so the repository stays small),
 //   - IDA* search budgeted strictly by node count: first a fast "first
 //     solution" pass (minimal phase-1 depth, at most 22 moves) to bank a good
-//     answer, then an improving pass that tries total lengths from a lower
-//     bound upward, so the first solution it keeps is the shortest two-phase
-//     solution inside the budget. The house baseline stops at the first
+//     answer, then improving passes that explore the phase-1 tree to depth 11,
+//     12 and 13, trying phase 2 at every subgroup node they meet and keeping
+//     the shortest total found. The house baseline stops at the first
 //     solution of its minimal phase-1 depth, which is usually a few moves
 //     longer than the shortest total, and that gap is what this entry takes.
+//     The depth-13 pass is a capped partial exploration (5M nodes per cube):
+//     it finds most of the one-move improvements a full depth-13 tree would,
+//     at a bounded cost, so the whole run stays well inside the 60 s wall.
+//   - the phase-1 heuristic is the max of three pattern databases: (slice,
+//     twist), (slice, flip) and (twist, flip). The joint twist/flip table
+//     is the strong one: fixing twist and flip together often takes more
+//     moves than either alone, and it cuts the phase-1 trees ~3x.
+//   - the improving pass visits children closest-to-subgroup first (a fixed
+//     function of the state, so outputs stay deterministic) and prunes a
+//     child as soon as one table already exceeds the remaining depth.
 //   - determinism: node-count budgets only, no clock, no randomness, no
 //     environment reads beyond the input/output directories the starter uses.
 //   - every solution is replayed on its cube before it is written; a cube
@@ -342,6 +352,10 @@ const MOVES18 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 const MOVES2 = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
 // Whether move number m is a phase-2 move, and whether it flips corner parity
 // (a quarter turn does; a half turn does not).
+// Face and corner-parity flip of each move number, precomputed so the
+// search loop never divides.
+const FACE18 = MOVES18.map((m) => (m / 3) | 0);
+const PARFLIP18 = MOVES18.map((m) => ((m % 3) === 1 ? 0 : 1));
 const IN_MOVES2 = new Uint8Array(18);
 for (const m of MOVES2) IN_MOVES2[m] = 1;
 const FLIP_PARITY2 = MOVES2.map((m) => ((m % 3) === 1 ? 0 : 1));
@@ -426,6 +440,9 @@ let spermM; // slice-edge permutation, phase-2 moves only
 // admissible for the restricted search.
 let sliceTwistP;
 let sliceFlipP;
+let twistFlipP; // (corner twist, edge flip) distances: the joint orientation
+// table. It costs ~1.6 s to build but cuts the phase-1 trees ~3x, because
+// fixing twist and flip together often takes more moves than either alone.
 let cpSliceP;
 let epSliceP;
 
@@ -487,6 +504,11 @@ function buildTables() {
     const twist = i - slice * N_TWIST;
     return sliceM[slice * 18 + m] * N_TWIST + twistM[twist * 18 + m];
   });
+  twistFlipP = bfsPrune1(N_TWIST * N_FLIP, 0, (i, m) => {
+    const twist = (i / N_FLIP) | 0;
+    const flip = i - twist * N_FLIP;
+    return twistM[twist * 18 + m] * N_FLIP + flipM[flip * 18 + m];
+  });
   sliceFlipP = bfsPrune1(N_SLICE * N_FLIP, SLICE_SOLVED * N_FLIP, (i, m) => {
     const slice = (i / N_FLIP) | 0;
     const flip = i - slice * N_FLIP;
@@ -514,7 +536,9 @@ function buildTables() {
 function heur1(flip, twist, slice) {
   const a = sliceTwistP[slice * N_TWIST + twist];
   const b = sliceFlipP[slice * N_FLIP + flip];
-  return a > b ? a : b;
+  const c = twistFlipP[twist * N_FLIP + flip];
+  let m = a > b ? a : b;
+  return c > m ? c : m;
 }
 function heur2(urf, ep, sperm, parity) {
   const a = cpSliceP[(urf * N_SPERM + sperm) * 2 + parity];
@@ -525,17 +549,26 @@ function heur2(urf, ep, sperm, parity) {
 // ------------------------------------------------------------------ search
 // Budgets are node counts only, so two runs write identical bytes.
 const FIRST_NODES = 1500000; // first-solution pass, per cube
-const IMPROVE_A_NODES = 6000000; // depth-11 improving tree, per cube
-const IMPROVE_B_NODES = 25000000; // depth-12 improving tree, per cube
+const IMPROVE_A_NODES = 2000000; // depth-11 improving tree, per cube
+const IMPROVE_B_NODES = 3000000; // depth-12 improving tree, per cube
+const IMPROVE_C_NODES = 5000000; // depth-13 improving tree, per cube (capped partial exploration)
 const LAST_NODES = 3000000; // last-resort pass, per cube
 // Safety valve for the 60-second wall: the whole run's node budget. The
 // practice set uses ~125M nodes; the cap only binds on a much harder set, and
 // when it does the later cubes still keep their first-pass answers instead
 // of the run timing out and scoring nothing.
-const GLOBAL_NODE_BUDGET = 200000000;
+const GLOBAL_NODE_BUDGET = 60000000;
 let globalSpent = 0;
 
 const path = new Int8Array(48); // move numbers of the solution being built
+// Per-depth candidate scratch (depth <= 13, at most 18 moves each). Each
+// recursion level uses only its own row, so a deeper call never clobbers the
+// row its parent is iterating over.
+const candM = Array.from({ length: 16 }, () => new Int8Array(18));
+const candH = Array.from({ length: 16 }, () => new Int8Array(18));
+const candF = Array.from({ length: 16 }, () => new Int16Array(18));
+const candT = Array.from({ length: 16 }, () => new Int16Array(18));
+const candS = Array.from({ length: 16 }, () => new Int16Array(18));
 let nodes = 0;
 let nodeLimit = 0;
 let stopFlag = false;
@@ -590,23 +623,35 @@ function tryPhase2(d1, urf, ep, sperm, parity, cap) {
 // phase 2. A leaf whose last move is itself a phase-2 move is skipped: that
 // move belongs in phase 2 instead, so the same solution turns up with a
 // shorter phase 1.
-function dfs1(depth, togo, flip, twist, slice, urf, urtoul, ubtodf, frtobr, parity, lastFace) {
+function dfs1(depth, togo, flip, twist, slice, urf, urtoul, ubtodf, frtobr, parity, lastFace, h1) {
   if (++nodes > nodeLimit) { stopFlag = true; return; }
   if (togo === 0) {
-    if (flip === 0 && twist === 0 && slice === SLICE_SOLVED) {
+    if (h1 === 0) {
       if (depth === 0 || !IN_MOVES2[path[depth - 1]]) {
         if (tryPhase2(depth, urf, mergeEdges(urtoul, ubtodf), frtobr % N_SPERM, parity, maxTotal) >= 0) stopFlag = true;
       }
     }
     return;
   }
-  if (heur1(flip, twist, slice) > togo) return;
+  if (h1 > togo) return;
   const list = ALLOWED1[lastFace];
+  const fB = flip * 18;
+  const tB = twist * 18;
+  const sB = slice * 18;
+  const uB = urf * 18;
+  const aB = urtoul * 18;
+  const bB = ubtodf * 18;
+  const cB = frtobr * 18;
   for (let i = 0; i < list.length; i++) {
     const m = list[i];
+    const nf = flipM[fB + m];
+    const nt = twistM[tB + m];
+    const ns = sliceM[sB + m];
+    const h1c = heur1(nf, nt, ns);
+    if (h1c > togo - 1) continue;
     path[depth] = m;
-    dfs1(depth + 1, togo - 1, flipM[flip * 18 + m], twistM[twist * 18 + m], sliceM[slice * 18 + m],
-      urfM[urf * 18 + m], urtoUlM[urtoul * 18 + m], ubtoDfM[ubtodf * 18 + m], frtoBrM[frtobr * 18 + m], parity ^ ((m % 3) === 1 ? 0 : 1), (m / 3) | 0);
+    dfs1(depth + 1, togo - 1, nf, nt, ns,
+      urfM[uB + m], urtoUlM[aB + m], ubtoDfM[bB + m], frtoBrM[cB + m], parity ^ PARFLIP18[m], FACE18[m], h1c);
     if (stopFlag) return;
   }
 }
@@ -614,8 +659,9 @@ function dfs1(depth, togo, flip, twist, slice, urf, urtoul, ubtodf, frtobr, pari
 // First-solution pass: phase-1 depths ascending, first complete solution wins.
 function runFirstSearch(start, cap) {
   maxTotal = cap;
+  const h1 = heur1(start.flip, start.twist, start.slice);
   for (let d1 = 0; d1 <= 12 && !stopFlag; d1++) {
-    dfs1(0, d1, start.flip, start.twist, start.slice, start.urf, start.urtoul, start.ubtodf, start.frtobr, start.parity, 6);
+    dfs1(0, d1, start.flip, start.twist, start.slice, start.urf, start.urtoul, start.ubtodf, start.frtobr, start.parity, 6, h1);
   }
 }
 
@@ -625,9 +671,9 @@ function runFirstSearch(start, cap) {
 // once per total length) is what makes shortening affordable. Depth 11 (~2M
 // nodes) completes reliably; depth 12 (~25M) does not, so it only ever runs
 // after depth 11 and only keeps improvements on it.
-function dfs1Improve(depth, flip, twist, slice, urf, urtoul, ubtodf, frtobr, parity, lastFace, maxDepth) {
+function dfs1Improve(depth, flip, twist, slice, urf, urtoul, ubtodf, frtobr, parity, lastFace, maxDepth, h1) {
   if (++nodes > nodeLimit) { stopFlag = true; return; }
-  if (flip === 0 && twist === 0 && slice === SLICE_SOLVED) {
+  if (h1 === 0) {
     if (depth === 0 || !IN_MOVES2[path[depth - 1]]) {
       tryPhase2(depth, urf, mergeEdges(urtoul, ubtodf), frtobr % N_SPERM, parity, bestLen - 1);
     }
@@ -636,19 +682,79 @@ function dfs1Improve(depth, flip, twist, slice, urf, urtoul, ubtodf, frtobr, par
   if (depth >= maxDepth) return;
   // No point descending when even a zero-length phase 2 could not improve.
   if (depth + 1 >= bestLen) return;
-  if (heur1(flip, twist, slice) > maxDepth - depth) return;
+  if (h1 > maxDepth - depth) return;
+  const rem = maxDepth - depth;
   const list = ALLOWED1[lastFace];
+  const fB = flip * 18;
+  const tB = twist * 18;
+  const sB = slice * 18;
+  const uB = urf * 18;
+  const aB = urtoul * 18;
+  const bB = ubtodf * 18;
+  const cB = frtobr * 18;
+  // Score every allowed child by its phase-1 heuristic (short-circuit: a
+  // single table already over the limit prunes the child), keep the survivors,
+  // and visit them closest-to-subgroup first. Visiting promising children
+  // first finds improvements earlier, which tightens the total cap sooner.
+  // The order is a fixed function of the state, so outputs stay deterministic.
+  const cM = candM[depth];
+  const cH = candH[depth];
+  const cF = candF[depth];
+  const cT = candT[depth];
+  const cS = candS[depth];
+  let nCand = 0;
   for (let i = 0; i < list.length; i++) {
     const m = list[i];
+    const nf = flipM[fB + m];
+    const nt = twistM[tB + m];
+    const ns = sliceM[sB + m];
+    const a = sliceTwistP[ns * N_TWIST + nt];
+    if (a > rem - 1) continue;
+    const b = sliceFlipP[ns * N_FLIP + nf];
+    if (b > rem - 1) continue;
+    const c = twistFlipP[nt * N_FLIP + nf];
+    if (c > rem - 1) continue;
+    const h1c = a > b ? (a > c ? a : c) : (b > c ? b : c);
+    cM[nCand] = m;
+    cH[nCand] = h1c;
+    cF[nCand] = nf;
+    cT[nCand] = nt;
+    cS[nCand] = ns;
+    nCand++;
+  }
+  // Insertion sort by h1c (stable: ties keep move order).
+  for (let i = 1; i < nCand; i++) {
+    const m = cM[i];
+    const h = cH[i];
+    const f = cF[i];
+    const t = cT[i];
+    const s = cS[i];
+    let j = i - 1;
+    while (j >= 0 && cH[j] > h) {
+      cM[j + 1] = cM[j];
+      cH[j + 1] = cH[j];
+      cF[j + 1] = cF[j];
+      cT[j + 1] = cT[j];
+      cS[j + 1] = cS[j];
+      j--;
+    }
+    cM[j + 1] = m;
+    cH[j + 1] = h;
+    cF[j + 1] = f;
+    cT[j + 1] = t;
+    cS[j + 1] = s;
+  }
+  for (let i = 0; i < nCand; i++) {
+    const m = cM[i];
     path[depth] = m;
-    dfs1Improve(depth + 1, flipM[flip * 18 + m], twistM[twist * 18 + m], sliceM[slice * 18 + m],
-      urfM[urf * 18 + m], urtoUlM[urtoul * 18 + m], ubtoDfM[ubtodf * 18 + m], frtoBrM[frtobr * 18 + m], parity ^ ((m % 3) === 1 ? 0 : 1), (m / 3) | 0, maxDepth);
+    dfs1Improve(depth + 1, cF[i], cT[i], cS[i],
+      urfM[uB + m], urtoUlM[aB + m], ubtoDfM[bB + m], frtoBrM[cB + m], parity ^ PARFLIP18[m], FACE18[m], maxDepth, cH[i]);
     if (stopFlag) return;
   }
 }
 
 function runImproveSearch(start, maxDepth) {
-  dfs1Improve(0, start.flip, start.twist, start.slice, start.urf, start.urtoul, start.ubtodf, start.frtobr, start.parity, 6, maxDepth);
+  dfs1Improve(0, start.flip, start.twist, start.slice, start.urf, start.urtoul, start.ubtodf, start.frtobr, start.parity, 6, maxDepth, heur1(start.flip, start.twist, start.slice));
 }
 
 // One improving stage with its own node budget. With no incumbent yet, the
@@ -677,8 +783,10 @@ function solveCube(start) {
   globalSpent += nodes;
   // Pass 2a: depth-11 improving tree (completes reliably).
   improveStage(start, 11, IMPROVE_A_NODES);
-  // Pass 2b: depth-12 improving tree, only while the answer is still long.
-  if (!best || bestLen >= 21) improveStage(start, 12, IMPROVE_B_NODES);
+  // Pass 2b: depth-12 improving tree for every cube.
+  improveStage(start, 12, IMPROVE_B_NODES);
+  // Pass 2c: depth-13 improving tree while the answer is still long.
+  if (!best || bestLen >= 16) improveStage(start, 13, IMPROVE_C_NODES);
   // Pass 3: last resort — a longer first solution rather than no answer.
   if (!best) {
     nodes = 0;
