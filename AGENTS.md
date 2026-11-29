@@ -124,6 +124,21 @@ Entry: `main.ts` (from-scratch Kociemba two-phase solver, ~710 lines) + `LICENSE
   thinking_reproduces 77.6% (824/1061 lines). Server: checked, 26 pass
   lines, no fails, outcome not decided yet. Result due 2026-12-23T12:10:00Z.
 
+## Resubmission 3 (parent, 2026-11-29 ~21:33 WIB)
+
+- After improvement round 3: repo HEAD `c20b9f13121af04754dff40cd3e157cf272678ba`
+  (main.ts 36,708 bytes, muse-usage.jsonl 4 rows, 824 bytes).
+- Submission `01a227b9-1e0b-7470-8b8c-3c74ae9890f0`, claim code
+  AF-NBPKR-REQ07-0NYSC-PEZS9. Practice 722,348 vs baseline 564,967.
+- Bundle v4 `~/workspace/tmp/rubiks-bundle-v4.tar.gz` (sha256 576aae32...,
+  4 sessions, 4 usage rows); kit check 15 passed / 0 failed;
+  thinking_reproduces 79.7% (983/1233 lines). Server: checked, 26 pass
+  lines, no fails, outcome not decided yet. Result due 2026-12-23T12:10:00Z.
+- Parent verification lesson: grade-local WITHOUT --worktree grades the
+  committed HEAD (showed 696,878); WITH --worktree it grades the working
+  tree (722,348, matches the builder exactly). Always verify with
+  --worktree before submitting.
+
 ## Improvement round (fix builder, 2026-11-29 ~21:00-22:00 WIB)
 
 What changed in `main.ts` (845 lines now), all measured, none estimated:
@@ -328,6 +343,98 @@ Results (kit CLI `grade-local --driver process --worktree`, real entry):
   structural idea (e.g. symmetry reduction in the phase-1 tree, or a
   stronger phase-1 heuristic than the max of the three pairwise PDBs),
   not more nodes — the node budget is spent.
+
+## Improvement round 4 (fix builder, 2026-11-29 ~21:34-22:00 WIB)
+
+Genuinely different idea, not more nodes: **pick the axis by the depth-12
+result instead of the depth-11 result.** Depth-12 trees complete
+(~0.5-1.3M nodes), so the depth-12 result ranks the three axes better
+than the depth-11 result does.
+
+What was measured first (scratch copies, before touching the entry):
+
+- **Node audit of the current entry** (per-cube, per-stage logging):
+  the depth-13 pass burns 4M nodes on every cube (40M of the 72.9M
+  total) for two one-move gains (i006, i009); the depth-14 pass burns
+  3M on five cubes (15M) for one gain (i008). The global 75M cap never
+  binds on the practice set. The depth-11 probe on three axes costs
+  only ~1.2M nodes per cube.
+- **Depth-12 per axis** (unconstrained scratch, global cap lifted):
+  the depth-12 choice changes the pick on three cubes — i007 (FB->UD),
+  i009 (RL->UD), i010 (FB->RL) — and i010's depth-12 best is 19 on RL
+  against 20 on UD/FB. Unfunded score 727,210 (+4,862) at 87.5M nodes
+  / 40.5 s — over the ~35 s budget, so it needed funding, not just
+  the idea.
+- **Improvement positions** (instrumented current entry, logging every
+  new best with its node count): the two depth-13 improvements sit at
+  0.48M (i006) and 2.97M (i009) nodes into their stages; the depth-14
+  improvement sits at 2.30M (i008). So the depth-13 cap 4M -> 3M and
+  the depth-14 cap 3M -> 2.5M keep every measured improvement and free
+  12.5M nodes — nearly the ~15M the two extra depth-12 runs cost.
+
+What changed in `main.ts` (968 lines now), all measured, none estimated:
+
+- **Multi-axis driver** (`solveCubeMultiAxis`): every axis now gets its
+  first pass, its depth-11 tree AND its depth-12 tree; the axis is
+  chosen by the depth-12 result (ties toward UD, then FB, then RL),
+  and only it gets the depth-13/14 passes (`improveLater2`, split out
+  of the old `improveLater`, which is deleted).
+- **Budgets retuned to fund it:** depth-13 cap 4M -> 3M, depth-14 cap
+  3M -> 2.5M (see the measured positions above). Global cap stays 75M.
+- Header comment updated (axis choice is now by depth-12, not
+  depth-11).
+
+Results (kit CLI `grade-local --driver process --worktree`, real entry,
+verified twice — both runs identical score and result_sha256):
+
+- **Practice score 727,210** (was 722,348; **+4,862**), passed 1,
+  answered 10/10, result_sha256
+  `3d54397accaed18e3001160621399d005bb86916127bfa16200b475f295b3fd4`.
+  House baseline on the same set: 564,967 — the entry beats it by
+  **+162,243**.
+- **Per-cube moves vs par** (par / moves / points): i001 14/16/812,
+  i002 15/19/699, i003 14/16/812, i004 14/20/592, i005 16/17/909,
+  i006 14/19/634, i007 14/20/592, i008 15/18/756, i009 16/19/767,
+  i010 15/19/699. Only i010 changed (20 -> 19, RL axis); i007 and i009
+  changed axes but ended at the same lengths.
+- **Runtime ~33.9 s** on this VM for the practice set (60 s wall; the
+  hard budget for this round was ~35 s). grade-local flags
+  `wall_budget_over_half` — same flag as round 3, the run is close to
+  the budget, but the 60 s wall still leaves ~26 s of headroom.
+- **Repo size ~74.5 KB** over 7 files as the grader counts it
+  (main.ts 37,757 bytes; LICENSE is starter-identical, counts 0; cap
+  1,048,576).
+- **Determinism:** two grade-local runs byte-identical (same score and
+  result_sha256); grade-local reports "L1 regrade reproduced byte for
+  byte". No clock, randomness, or env reads in the solver path (grep
+  clean for Date.now / performance.now / Math.random; only the starter's
+  MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR at the entry point).
+- **Fresh sets** (generator seeds drawn for this round, never tuned
+  on — scored with the exact formula, validated against grade-local):
+  - Set A (seed `cb8185cb…3d6c`): **696,780** vs current entry's
+    **679,810** (**+16,970**), baseline 559,706. Variant gains i003
+    19->18, i007 20->19, i009 19->18; no cube loses.
+  - Set B (seed `816ce1e9…54d0`): **716,505** vs current entry's
+    **686,418** (**+30,087**), baseline 561,341. Variant gains i001
+    20->19, i003 20->19, i004 20->19, i005 19->18, i006 19->17; no cube
+    loses. Runtimes: set A 34 s, set B 31 s (the variant is not slower
+    than the current entry on fresh sets).
+  - The idea generalises: on unseen sets the depth-12 choice gains
+    far more than on the practice set (+17k/+30k vs +4.9k), because
+    the practice set is the one every earlier round was tuned against.
+- **Honest gaps:** i004, i007 stay at 20, i001 at 16, i002/i006/i009
+  at 19, i008 at 18. The remaining answers are near-minimal two-phase
+  on every axis the solver can reach. Further gains would need another
+  structural idea — the candidates not yet tried are symmetry reduction
+  in the phase-1 tree (hard: canonicalising under the 16-element
+  symmetry group inside IDA* without breaking the heuristic tables)
+  or a stronger phase-1 heuristic than the max of the three pairwise
+  PDBs (the full three-way table is ~2.2B entries, far too big; a
+  fourth pairwise PDB on a coordinate pair phase 1 does not track
+  would need new machinery). The node budget is spent and the runtime
+  is at its ~35 s budget, so any further idea must pay for itself the
+  way this one did — measured on scratch first, funded by cuts
+  elsewhere, verified on fresh sets before it touches the entry.
 
 ## Commands
 

@@ -37,11 +37,14 @@
 //     front on top; RL axis: right on top). The axes' solution pools differ
 //     — on the practice set FB wins one cube by a move and RL wins another
 //     by three, while UD wins three outright — so each cube is searched on
-//     the axis its depth-11 result favours (a cheap, real improving signal;
+//     the axis its depth-12 result favours (depth-12 trees complete, so the
+//     depth-12 result ranks the axes better than the depth-11 result does;
 //     the first-solution length was measured to pick the wrong axis) and
-//     only that axis gets the depth-12/13/14 passes. Solutions map back
-//     through the inverse face map and are replayed on the original cube
-//     before they are written.
+//     only that axis gets the depth-13/14 passes. The two extra depth-12
+//     runs cost ~15M nodes a set, funded by tighter depth-13 (3M) and
+//     depth-14 (2.5M) caps, which keep every measured improvement on the
+//     practice set. Solutions map back through the inverse face map and
+//     are replayed on the original cube before they are written.
 //   - determinism: node-count budgets only, no clock, no randomness, no
 //     environment reads beyond the input/output directories the starter uses.
 //   - every solution is replayed on its cube before it is written; a cube
@@ -635,8 +638,8 @@ function startOf(cube) {
 const FIRST_NODES = 1500000; // first-solution pass, per cube
 const IMPROVE_A_NODES = 2000000; // depth-11 improving tree, per cube
 const IMPROVE_B_NODES = 3000000; // depth-12 improving tree, per cube
-const IMPROVE_C_NODES = 4000000; // depth-13 improving tree, per cube (capped partial exploration; every depth-13 improvement on the practice set sits below 3.4M nodes)
-const IMPROVE_D_NODES = 3000000; // depth-14 improving tree, per cube (capped partial exploration; only while the answer is still 19+ moves)
+const IMPROVE_C_NODES = 3000000; // depth-13 improving tree, per cube (capped partial exploration; the two depth-13 improvements on the practice set sit at 0.48M and 2.97M nodes, so 3M keeps both and funds the three-axis depth-12 probe)
+const IMPROVE_D_NODES = 2500000; // depth-14 improving tree, per cube (capped partial exploration; the depth-14 improvement on the practice set sits at 2.30M nodes, so 2.5M keeps it)
 const LAST_NODES = 3000000; // last-resort pass, per cube
 // Safety valve for the 60-second wall: the whole run's node budget. The
 // practice set uses ~125M nodes; the cap only binds on a much harder set, and
@@ -869,12 +872,11 @@ function firstPass(start) {
   return best ? bestLen : 0;
 }
 
-// Passes 2b-2d on a cube whose first pass and depth-11 pass already ran:
-// depth-12 for every cube, depth-13 while the answer is still long, depth-14
-// while the answer is still 19+ moves AND depth-13 did not shorten it, then
-// the last resort (a longer first solution rather than no answer).
-function improveLater(start) {
-  improveStage(start, 12, IMPROVE_B_NODES);
+// Passes 2c-2d on a cube whose depth-12 pass already ran on the chosen axis:
+// depth-13 while the answer is still long, depth-14 while the answer is
+// still 19+ moves AND depth-13 did not shorten it, then the last resort (a
+// longer first solution rather than no answer).
+function improveLater2(start) {
   const beforeC = best ? bestLen : 0;
   if (!best || bestLen >= 16) improveStage(start, 13, IMPROVE_C_NODES);
   if ((!best || bestLen >= 19) && bestLen === beforeC) improveStage(start, 14, IMPROVE_D_NODES);
@@ -888,9 +890,9 @@ function improveLater(start) {
 }
 
 // Solves one cube on the best of the three two-phase axes. Every axis gets
-// its first pass and its depth-11 improving tree; the axis is chosen by the
-// depth-11 result (ties toward UD, then FB, then RL), and only it gets the
-// depth-12/13/14 passes. The first-solution length is NOT the chooser: it
+// its first pass, its depth-11 improving tree and its depth-12 improving
+// tree; the axis is chosen by the depth-12 result (ties toward UD, then FB,
+// then RL), and only it gets the depth-13/14 passes. The first-solution length is NOT the chooser: it
 // was measured to pick the wrong axis (on the practice set it sends i001 to
 // FB, which improves to 18, instead of UD, which improves to 16). The
 // returned moves are in the original cube's frame.
@@ -906,11 +908,25 @@ function solveCubeMultiAxis(cube, facelets) {
     improveStage(ax.start, 11, IMPROVE_A_NODES);
     cands.push({ ax, d11: best ? bestLen : 99, sol: best ? best.slice() : null });
   }
-  cands.sort((x, y) => (x.d11 - y.d11) || (x.ax.order - y.ax.order));
+  // Depth-12 probe on every axis: depth-12 trees complete (~0.5-1.3M nodes),
+  // so the depth-12 result ranks the axes better than the depth-11 result
+  // does — on the practice set it changes the pick on three cubes and wins
+  // one move on i010 (its depth-12 best is 19 on RL, 20 on UD/FB). The two
+  // extra depth-12 runs cost ~15M nodes a set, funded by the tighter
+  // depth-13 (3M) and depth-14 (2.5M) caps above, which keep every measured
+  // improvement on the practice set.
+  for (const c of cands) {
+    best = c.sol ? c.sol.slice() : null;
+    bestLen = c.sol ? c.d11 : 0;
+    improveStage(c.ax.start, 12, IMPROVE_B_NODES);
+    c.d12 = best ? bestLen : 99;
+    c.sol = best ? best.slice() : null;
+  }
+  cands.sort((x, y) => (x.d12 - y.d12) || (x.ax.order - y.ax.order));
   const chosen = cands[0];
   best = chosen.sol ? chosen.sol.slice() : null;
-  bestLen = chosen.sol ? chosen.d11 : 0;
-  improveLater(chosen.ax.start);
+  bestLen = chosen.sol ? chosen.d12 : 0;
+  improveLater2(chosen.ax.start);
   if (!best) return null;
   if (!chosen.ax.bwd) return best;
   return best.map((m) => chosen.ax.bwd[(m / 3) | 0] * 3 + (m % 3));
