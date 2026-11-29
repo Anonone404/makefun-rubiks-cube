@@ -99,6 +99,20 @@ Entry: `main.ts` (from-scratch Kociemba two-phase solver, ~710 lines) + `LICENSE
 - Quotas: 10 entries/day, 20 total. Improvements (e.g. i004's 21 moves)
   can be resubmitted before Wed 2026-12-02 19:00 WIB while quota allows.
 
+## Resubmission (parent, 2026-11-29 ~20:55 WIB)
+
+- After the improvement round: repo HEAD `44958f75519d025586bca5a47dde02709d3d6ed5`
+  (main.ts 31,384 bytes, muse-usage.jsonl fixed to one JSON row per line).
+- Submission `01a22796-f2db-76e9-bbfb-9ed73e0d2b18`, claim code
+  AF-7MBH4-2MRPT-TFVET-0WFH9. Practice 686,322 vs baseline 564,967.
+- Bundle v2 `~/workspace/tmp/rubiks-bundle-v2.tar.gz` (sha256 480dd2e9...,
+  2 sessions, 2 usage rows); kit check 15 passed / 0 failed;
+  thinking_reproduces 77.3% (767/991 lines). Server: checked, all checks
+  pass, outcome not decided yet. Result due 2026-12-23T12:10:00Z.
+- muse-usage.jsonl lesson: appending a row with `>>` glued two JSON
+  objects onto one line (no trailing newline) — bundle refused it. Always
+  rewrite the file with one JSON row per line, each ending with a newline.
+
 ## Improvement round (fix builder, 2026-11-29 ~21:00-22:00 WIB)
 
 What changed in `main.ts` (845 lines now), all measured, none estimated:
@@ -162,6 +176,57 @@ Results (kit CLI `grade-local --driver process --worktree`, verified twice):
   within the caps); i008 stays at 19. A full depth-13 tree or a depth-14
   pass could gain 1 move on 1-2 cubes but would push the runtime toward
   the 60 s wall — not attempted.
+
+## Improvement round 2 (fix builder, 2026-11-29 ~21:00-22:00 WIB)
+
+What was measured first (scratch copy, per-cube stage logs): full depth-13
+trees are 5.4-14M nodes; only i002 gains from completing one (19 at
+7.19M nodes). A new depth-14 pass (5M cap) shortens i002 (19 at 2.81M
+nodes) and i008 (18 at 2.30M) and nothing else on the practice set.
+
+What changed in `main.ts` (857 lines now), all measured, none estimated:
+
+- **Depth-14 improving pass:** capped at 3M nodes per cube (both measured
+  depth-14 gains sit below 2.9M), only while the answer is still 19+ moves
+  AND the depth-13 pass did not shorten it. The second condition is the
+  point: on the practice set both depth-14 gains sit on cubes the
+  depth-13 pass could not move (0 of 5 cubes the depth-13 pass improved
+  gained from depth-14), and skipping the rest saves ~12M nodes (~5 s).
+- **Depth-13 cap 5M -> 4M:** every depth-13 improvement on the practice
+  set sits below 3.4M nodes, so 4M keeps them all and funds the new pass.
+- **Global node budget 60M -> 75M:** bounds the worst-case runtime; the
+  run degrades to longer answers on a harder set, never to a timeout.
+
+Results (kit CLI `grade-local --driver process --worktree`, verified twice):
+
+- **Practice score 696,878** (was 686,322; **+10,556**), passed 1,
+  answered 10/10, result_sha256
+  `2e06846f63cabeaf8812e2c2e89cb9ac4a999829adcc5604e4a63d15e5767bb9`.
+  House baseline on the same set: 564,967 — the entry beats it by
+  **+131,911**.
+- **Per-cube moves vs par** (par / moves / points): i001 14/16/812,
+  i002 15/19/699, i003 14/19/634, i004 14/20/592, i005 16/18/832,
+  i006 14/19/634, i007 14/20/592, i008 15/18/756, i009 16/19/767,
+  i010 15/20/650.
+- **Runtime ~30.1 s** on this VM for the whole set (60 s wall; hard budget
+  for this round was ~35 s). Repo size 65,236 bytes over 7 files as the
+  grader counts it (LICENSE is starter-identical, counts 0; cap 1,048,576).
+- **Determinism:** two full runs on the practice set byte-identical
+  (`diff -r` clean); grade-local reports "L1 regrade reproduced byte for
+  byte". No clock, randomness, or env reads in the solver path (only the
+  starter's MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR at the entry point).
+- **Fresh set** (generator seed `efd209c3…b12`, not the practice set):
+  **705,718** vs baseline **589,595** (**+116,123**), 34.4 s — the edge is
+  not overfit to the practice set, and the fresh set (the harder draw)
+  stays inside the ~35 s budget.
+- **Honest gaps:** i004, i007, i010 stay at 20, i001 at 16 — their full
+  depth-13 trees (5.6M, 7.3M, 6.5M, 14.0M nodes) and a 5M-node depth-14
+  pass hold no shorter two-phase solution. i003, i006, i009 stay at 19
+  (full depth-13 trees hold nothing shorter; depth-14 found nothing
+  either). i005 stays at 18 (full 12.4M-node depth-13 tree, depth-14
+  found nothing). The remaining answers are near-minimal two-phase; a
+  true optimal solver could reach 16-18 on some cubes, but not inside
+  this 60 s / 1 CPU budget.
 
 ## Commands
 

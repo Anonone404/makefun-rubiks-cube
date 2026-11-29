@@ -19,9 +19,12 @@
 //     the shortest total found. The house baseline stops at the first
 //     solution of its minimal phase-1 depth, which is usually a few moves
 //     longer than the shortest total, and that gap is what this entry takes.
-//     The depth-13 pass is a capped partial exploration (5M nodes per cube):
+//     The depth-13 pass is a capped partial exploration (4M nodes per cube):
 //     it finds most of the one-move improvements a full depth-13 tree would,
-//     at a bounded cost, so the whole run stays well inside the 60 s wall.
+//     at a bounded cost. A depth-14 pass (3M nodes per cube, only while the
+//     answer is still 19+ moves) finds the improvements whose phase-1 depth
+//     is 14 — on the practice set it shortens two cubes the depth-13 pass
+//     could not reach. The whole run stays well inside the 60 s wall.
 //   - the phase-1 heuristic is the max of three pattern databases: (slice,
 //     twist), (slice, flip) and (twist, flip). The joint twist/flip table
 //     is the strong one: fixing twist and flip together often takes more
@@ -551,13 +554,14 @@ function heur2(urf, ep, sperm, parity) {
 const FIRST_NODES = 1500000; // first-solution pass, per cube
 const IMPROVE_A_NODES = 2000000; // depth-11 improving tree, per cube
 const IMPROVE_B_NODES = 3000000; // depth-12 improving tree, per cube
-const IMPROVE_C_NODES = 5000000; // depth-13 improving tree, per cube (capped partial exploration)
+const IMPROVE_C_NODES = 4000000; // depth-13 improving tree, per cube (capped partial exploration; every depth-13 improvement on the practice set sits below 3.4M nodes)
+const IMPROVE_D_NODES = 3000000; // depth-14 improving tree, per cube (capped partial exploration; only while the answer is still 19+ moves)
 const LAST_NODES = 3000000; // last-resort pass, per cube
 // Safety valve for the 60-second wall: the whole run's node budget. The
 // practice set uses ~125M nodes; the cap only binds on a much harder set, and
 // when it does the later cubes still keep their first-pass answers instead
 // of the run timing out and scoring nothing.
-const GLOBAL_NODE_BUDGET = 60000000;
+const GLOBAL_NODE_BUDGET = 75000000;
 let globalSpent = 0;
 
 const path = new Int8Array(48); // move numbers of the solution being built
@@ -786,7 +790,15 @@ function solveCube(start) {
   // Pass 2b: depth-12 improving tree for every cube.
   improveStage(start, 12, IMPROVE_B_NODES);
   // Pass 2c: depth-13 improving tree while the answer is still long.
+  const beforeC = best ? bestLen : 0;
   if (!best || bestLen >= 16) improveStage(start, 13, IMPROVE_C_NODES);
+  // Pass 2d: depth-14 improving tree while the answer is still 19+ moves
+  // AND the depth-13 pass did not shorten it. A cube the depth-13 pass
+  // already improved has had its easy gain; the depth-14 pass is for the
+  // cubes the depth-13 pass could not move at all — on the practice set
+  // both depth-14 gains sit on such cubes, and skipping the rest saves
+  // ~12M nodes (~5 s) of the run.
+  if ((!best || bestLen >= 19) && bestLen === beforeC) improveStage(start, 14, IMPROVE_D_NODES);
   // Pass 3: last resort — a longer first solution rather than no answer.
   if (!best) {
     nodes = 0;
