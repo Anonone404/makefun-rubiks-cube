@@ -113,6 +113,17 @@ Entry: `main.ts` (from-scratch Kociemba two-phase solver, ~710 lines) + `LICENSE
   objects onto one line (no trailing newline) — bundle refused it. Always
   rewrite the file with one JSON row per line, each ending with a newline.
 
+## Resubmission 2 (parent, 2026-11-29 ~21:12 WIB)
+
+- After improvement round 2: repo HEAD `2658215f4b6f7848aa2a9f641d851c13d1bc1b32`
+  (main.ts 32,358 bytes, muse-usage.jsonl 3 rows, 618 bytes).
+- Submission `01a227a6-3a57-704c-8776-6cdca8b3184d`, claim code
+  AF-WV9E9-VJH5Y-1K6AJ-4KQFJ. Practice 696,878 vs baseline 564,967.
+- Bundle v3 `~/workspace/tmp/rubiks-bundle-v3.tar.gz` (sha256 d4e88344...,
+  3 sessions, 3 usage rows); kit check 15 passed / 0 failed;
+  thinking_reproduces 77.6% (824/1061 lines). Server: checked, 26 pass
+  lines, no fails, outcome not decided yet. Result due 2026-12-23T12:10:00Z.
+
 ## Improvement round (fix builder, 2026-11-29 ~21:00-22:00 WIB)
 
 What changed in `main.ts` (845 lines now), all measured, none estimated:
@@ -227,6 +238,96 @@ Results (kit CLI `grade-local --driver process --worktree`, verified twice):
   found nothing). The remaining answers are near-minimal two-phase; a
   true optimal solver could reach 16-18 on some cubes, but not inside
   this 60 s / 1 CPU budget.
+
+## Improvement round 3 (fix builder, 2026-11-29 ~21:13-22:00 WIB)
+
+Genuinely different idea, not more nodes: **three two-phase axes**. The
+same solver runs on the cube as given (UD axis) and on the cube relabelled
+by a whole-cube rotation (FB axis: front on top; RL axis: right on top).
+The axes' solution pools differ, so each cube is searched on the axis its
+depth-11 result favours and only that axis gets the depth-12/13/14 passes.
+
+What was measured first (scratch copies, before touching the entry):
+
+- **Rotation machinery verified independently:** R^4 = identity on
+  facelets; a solved cube rotates to a solved cube; a rotated scramble
+  parses; a known solution mapped through the rotation solves the rotated
+  cube (and the diagnostic caught the map's direction: the solution of
+  the original maps to the rotated cube through the forward face map,
+  REN; the solver's found solution maps back through the inverse map,
+  MAP_BWD).
+- **First-solution lengths per axis** (practice set): FB beats UD on i001
+  by 2 (19 vs 21) and on i002/i003 by 1; RL beats UD on i005/i006/i008
+  by 1. All mapped-back solutions verify by replay.
+- **Rule A (pick the axis by first-solution length) FAILS — measured
+  664,998, worse than the 696,878 UD-only score.** The first length is a
+  bad predictor: i001's FB first solution (19) improves only to 18,
+  while its UD first solution (21) improves to 16.
+- **Ceiling test** (full pipeline per axis on i001/i003/i006/i008): RL
+  wins i003 by three (16 vs UD 19); UD wins i001 by two, i006 and i008
+  by one. So a per-cube axis choice can gain a lot — if the choice is
+  right.
+- **The depth-11 result is the right chooser:** per-axis d11 bests rank
+  the axes the same as the finals on i001 and i003, and on i002/i004/
+  i005/i007/i010 they already match or beat the UD final (i005's FB
+  d11 is 17, already better than UD's final 18).
+
+What changed in `main.ts` (954 lines now), all measured, none estimated:
+
+- **Multi-axis driver** (`solveCubeMultiAxis`): per cube, first pass +
+  depth-11 improving tree on all three axes (~4M extra nodes a set),
+  pick by min d11 with ties toward UD, then FB, then RL (the first-length
+  tie-break was measured to break the i006 tie the wrong way and was
+  dropped), restore the chosen axis's incumbent, run depth-12/13/14 on
+  it only, map the solution back through MAP_BWD, replay-verify on the
+  original cube as before.
+- **Rotation code** (pure functions of the input, no clock/random/env):
+  facelet 3D geometry, `buildRot`, `rotateFacelets` (position permute +
+  sticker-letter rename), REN/MAP_BWD tables, `startOf`.
+- `solveCube` split into `firstPass` + `improveLater` (depth-12/13/14 +
+  last resort) so the axis probes can run first.
+- Budgets unchanged (first 1.5M, d11 2M, d12 3M, d13 4M, d14 3M,
+  global 75M). The global cap is the safety valve: on the practice set
+  the run uses 72.9M of 75M, so a harder set degrades to longer answers
+  on later cubes, never to a timeout.
+
+Results (kit CLI `grade-local --driver process --worktree`, real entry):
+
+- **Practice score 722,348** (was 696,878; **+25,470**), passed 1,
+  answered 10/10, result_sha256
+  `d7f94398da222d6d38192e63e8a2ea6330959e8f5b1d4d63f076b1c153cebcc1`.
+  House baseline on the same set: 564,967 — the entry beats it by
+  **+157,381**.
+- **Per-cube moves vs par** (par / moves / points): i001 14/16/812,
+  i002 15/19/699, i003 14/16/812, i004 14/20/592, i005 16/17/909,
+  i006 14/19/634, i007 14/20/592, i008 15/18/756, i009 16/19/767,
+  i010 15/20/650. Axes chosen: UD i001/i006/i008, FB i002/i005/i007/
+  i010, RL i003/i004/i009.
+- **Runtime ~34.3 s** on this VM for the practice set (60 s wall; the
+  hard budget for this round was ~35 s). grade-local flags
+  `wall_budget_over_half` — the run is close to the budget, so a slower
+  grading machine would eat into the margin, but the 60 s wall still
+  leaves ~26 s of headroom.
+- **Repo size 73,478 bytes** over 7 files as the grader counts it
+  (LICENSE is starter-identical, counts 0; cap 1,048,576).
+- **Determinism:** grade-local reports "L1 regrade reproduced byte for
+  byte". No clock, randomness, or env reads in the solver path (grep
+  clean for Date.now / performance.now / Math.random; only the starter's
+  MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR at the entry point).
+- **Fresh set** (generator seed `119c74de…67e4`, not the practice set):
+  **716,314** vs baseline **573,419** (**+142,895**), 34.9 s, 10/10
+  answered. Per-cube moves vs par: i001 16/19, i002 16/20, i003 14/19,
+  i004 15/19, i005 14/16, i006 14/18, i007 15/19, i008 15/17, i009 15/19,
+  i010 14/19 — the entry beats the baseline (21-22 moves) on every
+  cube, so the edge is not overfit to the practice set.
+- **Honest gaps:** i004, i007, i010 stay at 20, i001 at 16, i002/i006/
+  i009 at 19, i008 at 18. The d11 choice can still pick wrong (it ties
+  and the tie-break is a guess). The remaining answers are near-minimal
+  two-phase; a true optimal solver could reach 16-18 on some cubes, but
+  not inside this 60 s / 1 CPU budget. Further gains would need another
+  structural idea (e.g. symmetry reduction in the phase-1 tree, or a
+  stronger phase-1 heuristic than the max of the three pairwise PDBs),
+  not more nodes — the node budget is spent.
 
 ## Commands
 

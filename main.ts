@@ -32,6 +32,16 @@
 //   - the improving pass visits children closest-to-subgroup first (a fixed
 //     function of the state, so outputs stay deterministic) and prunes a
 //     child as soon as one table already exceeds the remaining depth.
+//   - three two-phase axes: the same solver runs on the cube as given (UD
+//     axis) and on the cube relabelled by a whole-cube rotation (FB axis:
+//     front on top; RL axis: right on top). The axes' solution pools differ
+//     — on the practice set FB wins one cube by a move and RL wins another
+//     by three, while UD wins three outright — so each cube is searched on
+//     the axis its depth-11 result favours (a cheap, real improving signal;
+//     the first-solution length was measured to pick the wrong axis) and
+//     only that axis gets the depth-12/13/14 passes. Solutions map back
+//     through the inverse face map and are replayed on the original cube
+//     before they are written.
 //   - determinism: node-count budgets only, no clock, no randomness, no
 //     environment reads beyond the input/output directories the starter uses.
 //   - every solution is replayed on its cube before it is written; a cube
@@ -549,6 +559,77 @@ function heur2(urf, ep, sperm, parity) {
   return a > b ? a : b;
 }
 
+// ------------------------------------------------------------------ whole-cube rotations (other two-phase axes)
+// A facelet's 3D position and normal, from its face and position-in-face
+// (row 0 is the face's top edge as viewed from outside, col 0 its left edge):
+// U: row 0 toward B; D: row 0 toward F; side faces: row 0 toward U.
+// Rotation A turns the cube so the front face is on top (F -> U); rotation B
+// turns it so the right face is on top (R -> U). A rotated cube must also
+// have its sticker letters renamed (the face now on top is called U, so its
+// stickers are called U): REN[old face] = new face. A solution found on a
+// rotated cube maps back through the inverse face map BWD[new face] = old
+// face; a quarter turn stays a quarter turn (the axis direction is preserved).
+function faceletGeom(f, p) {
+  const r = (p / 3) | 0;
+  const c = p % 3;
+  if (f === 0) return [c - 1, 1, r - 1, 0, 1, 0]; // U
+  if (f === 1) return [1, 1 - r, 1 - c, 1, 0, 0]; // R
+  if (f === 2) return [c - 1, 1 - r, 1, 0, 0, 1]; // F
+  if (f === 3) return [c - 1, -1, 1 - r, 0, -1, 0]; // D
+  if (f === 4) return [-1, 1 - r, c - 1, -1, 0, 0]; // L
+  return [1 - c, 1 - r, -1, 0, 0, -1]; // B
+}
+function rotVec(kind, v) {
+  if (kind === 'A') return [v[0], v[2], -v[1]]; // (x,y,z) -> (x,z,-y)
+  return [-v[1], v[0], v[2]]; // (x,y,z) -> (-y,x,z)
+}
+function buildRot(kind) {
+  const slots = new Map();
+  for (let f = 0; f < 6; f++) {
+    for (let p = 0; p < 9; p++) {
+      const g = faceletGeom(f, p);
+      slots.set(g[0] + ',' + g[1] + ',' + g[2] + '|' + g[3] + ',' + g[4] + ',' + g[5], 9 * f + p);
+    }
+  }
+  const ROT = new Array(54);
+  for (let f = 0; f < 6; f++) {
+    for (let p = 0; p < 9; p++) {
+      const g = faceletGeom(f, p);
+      const rp = rotVec(kind, [g[0], g[1], g[2]]);
+      const rn = rotVec(kind, [g[3], g[4], g[5]]);
+      ROT[slots.get(rp[0] + ',' + rp[1] + ',' + rp[2] + '|' + rn[0] + ',' + rn[1] + ',' + rn[2])] = 9 * f + p;
+    }
+  }
+  return ROT;
+}
+const REN_A = [5, 1, 0, 2, 4, 3]; // U->B, F->U, D->F, B->D
+const REN_B = [4, 0, 2, 1, 3, 5]; // U->L, R->U, D->R, L->D
+const MAP_BWD_A = [2, 1, 3, 5, 4, 0]; // new U->old F, F->D, D->B, B->U
+const MAP_BWD_B = [1, 3, 2, 4, 0, 5]; // new U->old R, R->D, D->L, L->U
+const ROT_A = buildRot('A');
+const ROT_B = buildRot('B');
+function rotateFacelets(s, ROT, REN) {
+  const out = new Array(54);
+  for (let i = 0; i < 54; i++) out[i] = FACES[REN[FACES.indexOf(s[ROT[i]])]];
+  return out.join('');
+}
+
+// The search's starting coordinates of a cube (parity included).
+function startOf(cube) {
+  let parity = 0;
+  for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) if (cube.cp[i] > cube.cp[j]) parity ^= 1;
+  return {
+    flip: flipGet(cube),
+    twist: twistGet(cube),
+    slice: sliceGet(cube),
+    urf: permGet(cube.cp, 0, 5, 8),
+    urtoul: permGet(cube.ep, 0, 2, 12),
+    ubtodf: permGet(cube.ep, 3, 5, 12),
+    frtobr: permGet(cube.ep, 8, 11, 12),
+    parity,
+  };
+}
+
 // ------------------------------------------------------------------ search
 // Budgets are node counts only, so two runs write identical bytes.
 const FIRST_NODES = 1500000; // first-solution pass, per cube
@@ -776,30 +857,27 @@ function improveStage(start, maxDepth, budget) {
   if (!best) bestLen = 0;
 }
 
-function solveCube(start) {
+// Pass 1: bank a good answer fast (minimal phase-1 depth, at most 22 moves).
+function firstPass(start) {
   best = null;
   bestLen = 0;
-  // Pass 1: bank a good answer fast (minimal phase-1 depth, at most 22 moves).
   nodes = 0;
   nodeLimit = FIRST_NODES;
   stopFlag = false;
   runFirstSearch(start, 22);
   globalSpent += nodes;
-  // Pass 2a: depth-11 improving tree (completes reliably).
-  improveStage(start, 11, IMPROVE_A_NODES);
-  // Pass 2b: depth-12 improving tree for every cube.
+  return best ? bestLen : 0;
+}
+
+// Passes 2b-2d on a cube whose first pass and depth-11 pass already ran:
+// depth-12 for every cube, depth-13 while the answer is still long, depth-14
+// while the answer is still 19+ moves AND depth-13 did not shorten it, then
+// the last resort (a longer first solution rather than no answer).
+function improveLater(start) {
   improveStage(start, 12, IMPROVE_B_NODES);
-  // Pass 2c: depth-13 improving tree while the answer is still long.
   const beforeC = best ? bestLen : 0;
   if (!best || bestLen >= 16) improveStage(start, 13, IMPROVE_C_NODES);
-  // Pass 2d: depth-14 improving tree while the answer is still 19+ moves
-  // AND the depth-13 pass did not shorten it. A cube the depth-13 pass
-  // already improved has had its easy gain; the depth-14 pass is for the
-  // cubes the depth-13 pass could not move at all — on the practice set
-  // both depth-14 gains sit on such cubes, and skipping the rest saves
-  // ~12M nodes (~5 s) of the run.
   if ((!best || bestLen >= 19) && bestLen === beforeC) improveStage(start, 14, IMPROVE_D_NODES);
-  // Pass 3: last resort — a longer first solution rather than no answer.
   if (!best) {
     nodes = 0;
     nodeLimit = LAST_NODES;
@@ -807,6 +885,35 @@ function solveCube(start) {
     runFirstSearch(start, 30);
   }
   return best;
+}
+
+// Solves one cube on the best of the three two-phase axes. Every axis gets
+// its first pass and its depth-11 improving tree; the axis is chosen by the
+// depth-11 result (ties toward UD, then FB, then RL), and only it gets the
+// depth-12/13/14 passes. The first-solution length is NOT the chooser: it
+// was measured to pick the wrong axis (on the practice set it sends i001 to
+// FB, which improves to 18, instead of UD, which improves to 16). The
+// returned moves are in the original cube's frame.
+function solveCubeMultiAxis(cube, facelets) {
+  const axes = [
+    { order: 0, start: startOf(cube), bwd: null },
+    { order: 1, start: startOf(parseCube(rotateFacelets(facelets, ROT_A, REN_A))), bwd: MAP_BWD_A },
+    { order: 2, start: startOf(parseCube(rotateFacelets(facelets, ROT_B, REN_B))), bwd: MAP_BWD_B },
+  ];
+  const cands = [];
+  for (const ax of axes) {
+    firstPass(ax.start);
+    improveStage(ax.start, 11, IMPROVE_A_NODES);
+    cands.push({ ax, d11: best ? bestLen : 99, sol: best ? best.slice() : null });
+  }
+  cands.sort((x, y) => (x.d11 - y.d11) || (x.ax.order - y.ax.order));
+  const chosen = cands[0];
+  best = chosen.sol ? chosen.sol.slice() : null;
+  bestLen = chosen.sol ? chosen.d11 : 0;
+  improveLater(chosen.ax.start);
+  if (!best) return null;
+  if (!chosen.ax.bwd) return best;
+  return best.map((m) => chosen.ax.bwd[(m / 3) | 0] * 3 + (m % 3));
 }
 
 // ------------------------------------------------------------------ entry point
@@ -817,26 +924,16 @@ buildTables();
 for (const id of readdirSync(I).sort()) {
   let moves = null;
   let cube = null;
+  let facelets = '';
   try {
-    cube = parseCube(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
+    facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
+    cube = parseCube(facelets);
   } catch {
     cube = null;
   }
   if (cube) {
-    let parity = 0;
-    for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) if (cube.cp[i] > cube.cp[j]) parity ^= 1;
-    const start = {
-      flip: flipGet(cube),
-      twist: twistGet(cube),
-      slice: sliceGet(cube),
-      urf: permGet(cube.cp, 0, 5, 8),
-      urtoul: permGet(cube.ep, 0, 2, 12),
-      ubtodf: permGet(cube.ep, 3, 5, 12),
-      frtobr: permGet(cube.ep, 8, 11, 12),
-      parity,
-    };
     try {
-      moves = solveCube(start);
+      moves = solveCubeMultiAxis(cube, facelets);
     } catch {
       moves = null;
     }
